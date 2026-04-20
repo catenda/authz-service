@@ -1,0 +1,39 @@
+{
+  "$schema": "https://downloads.codescene.io/enterprise/schemas/quality-gates-schema-1.json",
+  "quality-gates": [
+    {
+      "name": "Clean Code Collective",
+      "matching-content-paths": ["**/*"],
+      "code-health-decline": {
+        "enabled": true,
+        "threshold": "significant-decline"
+      },
+      "low-code-health-in-new-code": {
+        "enabled": true,
+        "threshold": 8.0
+      },
+      "hotspot-code-health-decline": {
+        "enabled": true
+      },
+      "critical-code-health-rules": {
+        "enabled": true,
+        "rules": [
+          "Brain Method",
+          "Complex Method",
+          "Bumpy Road Ahead",
+          "Large Method",
+          "Deep Nested Complexity"
+        ]
+      },
+      "advisory-code-health-rules": {
+        "enabled": true,
+        "rules": [
+          "Low Cohesion",
+          "DRY Violations",
+          "Primitive Obsession",
+          "Lines of Code"
+        ]
+      }
+    }
+  ]
+}

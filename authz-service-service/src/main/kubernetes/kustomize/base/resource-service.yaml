@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: authz-service
+  labels:
+    prometheus_monitoring: "true"
+spec:
+  ports:
+    - name: api
+      port: 8080
+      protocol: TCP
+      targetPort: api
+    - name: monitoring
+      port: 9090
+      protocol: TCP
+      targetPort: monitoring

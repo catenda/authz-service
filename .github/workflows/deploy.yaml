@@ -1,0 +1,103 @@
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      service-name:
+        description: 'Service name (namespace, deployment, image name)'
+        required: true
+        type: string
+      version:
+        description: 'Image version tag (e.g. main-42-abc123def456)'
+        required: true
+        type: string
+      environment:
+        description: 'Target environment (staging, prod) — used for kustomize overlay path and GitHub environment'
+        required: true
+        type: string
+      aws-region:
+        description: 'AWS region'
+        required: false
+        type: string
+        default: 'eu-west-1'
+      aws-account-id:
+        description: 'AWS account ID for IAM role assumption'
+        required: true
+        type: string
+      aws-role-name:
+        description: 'AWS IAM role name to assume via OIDC'
+        required: true
+        type: string
+      eks-cluster-name:
+        description: 'EKS cluster name for kubectl config'
+        required: true
+        type: string
+      eks-namespace:
+        description: 'EKS namespace for kubectl config'
+        required: false
+        default: 'default'
+        type: string
+
+jobs:
+  deploy:
+    runs-on: catenda-runner-amd64
+    environment: ${{ inputs.environment }}
+
+    env:
+      ECR_REGISTRY: ${{ inputs.aws-account-id }}.dkr.ecr.${{ inputs.aws-region }}.amazonaws.com
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: arn:aws:iam::${{ inputs.aws-account-id }}:role/${{ inputs.aws-role-name }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: GitHub-Action-${{ github.run_id }}-${{ github.repository_owner }}
+
+      - name: Configure kubectl
+        run: aws eks update-kubeconfig --name ${{ inputs.eks-cluster-name }} --region ${{ inputs.aws-region }}
+
+      - name: Update with new image tag
+        run: |
+          IMAGE_TAG="${{ inputs.version }}_linux_amd64"
+          sed -i "s|newTag:.*|newTag: ${IMAGE_TAG} |" ${{ inputs.service-name }}-service/src/main/kubernetes/kustomize/overlays/${{ inputs.environment }}/kustomization.yaml
+
+      - name: Resolve RDS database name
+        run: |
+          OVERLAY_PATH="${{ inputs.service-name }}-service/src/main/kubernetes/kustomize/overlays/${{ inputs.environment }}"
+          CONFIG_FILE="$OVERLAY_PATH/config-envs.properties"
+
+          RDS_DB_NAME=$(echo "${{ inputs.service-name }}" | tr -d '_-')
+          echo "Resolved RDS_DB_NAME=${RDS_DB_NAME}"
+          sed -i "s|RDS_DB_NAME_RESOLVED_AT_DEPLOY_TIME|${RDS_DB_NAME}|" "$CONFIG_FILE"
+
+      - name: run kubectl apply -k ...
+        id: deploy
+        run: |
+          OVERLAY_PATH="${{ inputs.service-name }}-service/src/main/kubernetes/kustomize/overlays/${{ inputs.environment }}"
+          echo "--- kustomization.yaml ---"
+          cat "$OVERLAY_PATH/kustomization.yaml"
+          echo "--- Rendered manifests ---"
+          kubectl kustomize "$OVERLAY_PATH"
+          echo "--- Applying ---"
+          kubectl apply -n ${{ inputs.eks-namespace }} -k "$OVERLAY_PATH"
+
+      - name: Wait for Pods to be Ready
+        id: deploy_wait
+        run: |
+          echo "Checking rollout status..."
+          if ! kubectl rollout status deployment/${{ inputs.service-name }} -n ${{ inputs.eks-namespace }} --timeout=300s; then
+            echo "Rollout failed or timed out. Fetching pod logs for debugging..."
+            kubectl describe deployment/${{ inputs.service-name }} -n ${{ inputs.eks-namespace }}
+            PODS=$(kubectl get pods -n ${{ inputs.eks-namespace }} -l app=${{ inputs.service-name }} -o jsonpath='{.items[*].metadata.name}')
+            for POD in $PODS; do
+              echo "Logs for pod $POD:"
+              kubectl logs $POD -n ${{ inputs.eks-namespace }}
+            done
+            exit 1
+          fi
+          echo "Rollout successful!"
+

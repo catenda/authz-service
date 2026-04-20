@@ -1,0 +1,30 @@
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${JWT_ISSUER_URL}
+  datasource:
+    url: ${DB_CONNECTION_STRING}
+    username: file:/mnt/authz-service-postgresql-secret/username
+    password: file:/mnt/authz-service-postgresql-secret/password
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 30000
+
+      leak-detection-threshold: 60000
+      max-lifetime: 1200000            # 20 minutes – old active connections with old passowrd
+
+sentry:
+  enabled: ${SENTRY_ENABLED:false}
+
+infrastructure:
+  rest:
+    greeting-service:
+      enabled: false
+
+logging:
+  structured:
+    format:
+      console: ecs

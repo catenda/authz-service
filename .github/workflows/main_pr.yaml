@@ -1,0 +1,337 @@
+name: Main Branch and Pull Request CI/CD
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [ main ]
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  checks: write
+  id-token: write
+  pull-requests: write
+
+env:
+  SERVICE_NAME: authz-service
+
+jobs:
+
+  # ──────────────────────────────────────────────────────────────
+  # Stage 1 (parallel): Terragrunt — plan on PR, apply on main
+  # ──────────────────────────────────────────────────────────────
+  terragrunt-staging:
+    uses: ./.github/workflows/terragrunt.yaml
+    with:
+      mode: ${{ github.event_name == 'push' && 'apply' || 'plan' }}
+    secrets: inherit
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+
+  # ──────────────────────────────────────────────────────────────
+  # Stage 1: Compile & Package (no tests) — produces JAR artifact
+  # ──────────────────────────────────────────────────────────────
+  compile:
+    runs-on: catenda-runner-amd64
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/maven-setup
+
+      - name: Compile and package
+        run: ./mvnw package -DskipTests -T 1.5C --batch-mode
+
+      - name: Upload compiled artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-target
+          path: ${{ env.SERVICE_NAME }}-service/target
+
+      - name: Generate version tag
+        id: version
+        run: |
+          SHORT_HASH=$(git rev-parse --short=12 HEAD)
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            VERSION="pr-${{ github.event.pull_request.number }}-${SHORT_HASH}"
+          else
+            VERSION="main-${{ github.run_number }}-${SHORT_HASH}"
+          fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+  # ──────────────────────────────────────────────────────────────
+  # Stage 1 (parallel): Checkstyle — runs on source, no compilation needed
+  # ──────────────────────────────────────────────────────────────
+  checkstyle:
+    runs-on: catenda-runner-amd64
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/maven-setup
+
+      - name: Checkstyle
+        run: ./mvnw checkstyle:checkstyle --batch-mode
+
+      - name: Upload Checkstyle report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkstyle-report
+          path: ${{ env.SERVICE_NAME }}-service/target/checkstyle-result.xml
+
+      - name: Checkstyle Summary
+        if: always()
+        shell: bash
+        run: |
+          REPORT="${{ env.SERVICE_NAME }}-service/target/checkstyle-result.xml"
+          if [ ! -f "$REPORT" ]; then
+            echo "::warning::No checkstyle report found"
+            exit 0
+          fi
+
+          VIOLATIONS=$(grep -c '<error ' "$REPORT" || true)
+
+          if [ "$VIOLATIONS" -eq 0 ]; then
+            STATUS=":white_check_mark:"
+          else
+            STATUS=":warning:"
+          fi
+
+          {
+            echo "## ${STATUS} Checkstyle"
+            echo ""
+            echo "**${VIOLATIONS}** violation(s) found."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$VIOLATIONS" -gt 0 ]; then
+            {
+              echo ""
+              echo "| File | Line | Severity | Message |"
+              echo "|------|------|----------|---------|"
+              head -50 < <(grep '<error ' "$REPORT" || true) | while IFS= read -r line; do
+                FILE=$(echo "$line" | sed -n 's/.*source="\([^"]*\)".*/\1/p' | sed 's/.*\.//')
+                LINE_NUM=$(echo "$line" | sed -n 's/.*line="\([0-9]*\)".*/\1/p')
+                SEV=$(echo "$line" | sed -n 's/.*severity="\([^"]*\)".*/\1/p')
+                MSG=$(echo "$line" | sed -n 's/.*message="\([^"]*\)".*/\1/p' | sed 's/|/\\|/g')
+                echo "| ${FILE} | ${LINE_NUM} | ${SEV} | ${MSG} |"
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # ──────────────────────────────────────────────────────────────
+  # Stage 2: Test jobs — fan out in parallel after compile
+  # ──────────────────────────────────────────────────────────────
+  unit-tests:
+    needs: compile
+    runs-on: catenda-runner-amd64
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/maven-setup
+
+      - uses: ./.github/actions/maven-run-tests
+        with:
+          service-name: ${{ env.SERVICE_NAME }}
+          excluded-groups: "integration-infra-persistence | integration-int-rest-api | system"
+          report-name: Unit Tests
+          jacoco-mode: report
+
+  integration-tests:
+    needs: compile
+    runs-on: catenda-runner-amd64
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/maven-setup
+
+      - uses: ./.github/actions/maven-run-tests
+        with:
+          service-name: ${{ env.SERVICE_NAME }}
+          groups: "integration-infra-persistence | integration-int-rest-api"
+          report-name: Integration Tests
+          jacoco-mode: report
+
+  system-tests:
+    needs: compile
+    runs-on: catenda-runner-amd64
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/maven-setup
+
+      - uses: ./.github/actions/maven-run-tests
+        with:
+          service-name: ${{ env.SERVICE_NAME }}
+          groups: "system"
+          report-name: System Tests
+          jacoco-mode: report
+  # ──────────────────────────────────────────────────────────────
+  # Stage 2b: Aggregate test summary — runs after all test jobs
+  # ──────────────────────────────────────────────────────────────
+  test-summary:
+    if: always()
+    needs: [unit-tests, integration-tests, system-tests]
+    runs-on: catenda-runner-amd64
+
+    steps:
+      - name: Download all test reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "{Unit Tests,Integration Tests,System Tests,jacoco-report-*}"
+          merge-multiple: false
+
+      - name: Generate aggregate summary
+        shell: bash
+        run: |
+          {
+            echo "## :bar_chart: Test Results Overview"
+            echo ""
+            echo "| Suite | Tests | Passed | Failed | Errors | Skipped | Duration | Line Cov. | Branch Cov. |"
+            echo "|-------|-------|--------|--------|--------|---------|----------|-----------|-------------|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          GRAND_TOTAL=0; GRAND_PASSED=0; GRAND_FAILED=0; GRAND_ERRORS=0; GRAND_SKIPPED=0
+
+          for SUITE in "Unit Tests" "Integration Tests" "System Tests"; do
+            REPORT_DIR="${SUITE}"
+            if [ ! -d "$REPORT_DIR" ] || [ -z "$(ls "$REPORT_DIR"/TEST-*.xml 2>/dev/null)" ]; then
+              echo "| ${SUITE} | — | — | — | — | — | — | — | — |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+
+            TOTAL=0; FAILED=0; ERRORS=0; SKIPPED=0; TIME=0
+            for f in "$REPORT_DIR"/TEST-*.xml; do
+              T=$(grep -oP 'tests="\K[0-9]+' "$f" | head -1)
+              F=$(grep -oP 'failures="\K[0-9]+' "$f" | head -1)
+              E=$(grep -oP 'errors="\K[0-9]+' "$f" | head -1)
+              S=$(grep -oP 'skipped="\K[0-9]+' "$f" | head -1)
+              TM=$(grep -oP 'time="\K[0-9.]+' "$f" | head -1)
+              TOTAL=$((TOTAL + ${T:-0}))
+              FAILED=$((FAILED + ${F:-0}))
+              ERRORS=$((ERRORS + ${E:-0}))
+              SKIPPED=$((SKIPPED + ${S:-0}))
+              TIME=$(awk "BEGIN {printf \"%.1f\", $TIME + ${TM:-0}}")
+            done
+            PASSED=$((TOTAL - FAILED - ERRORS - SKIPPED))
+
+            GRAND_TOTAL=$((GRAND_TOTAL + TOTAL))
+            GRAND_PASSED=$((GRAND_PASSED + PASSED))
+            GRAND_FAILED=$((GRAND_FAILED + FAILED))
+            GRAND_ERRORS=$((GRAND_ERRORS + ERRORS))
+            GRAND_SKIPPED=$((GRAND_SKIPPED + SKIPPED))
+
+            LINE_PCT="—"; BRANCH_PCT="—"
+            JACOCO_CSV="jacoco-report-${SUITE}/jacoco.csv"
+            if [ -f "$JACOCO_CSV" ]; then
+              LM=$(awk -F',' 'NR>1 {s+=$8} END {print s+0}' "$JACOCO_CSV")
+              LC=$(awk -F',' 'NR>1 {s+=$9} END {print s+0}' "$JACOCO_CSV")
+              BM=$(awk -F',' 'NR>1 {s+=$6} END {print s+0}' "$JACOCO_CSV")
+              BC=$(awk -F',' 'NR>1 {s+=$7} END {print s+0}' "$JACOCO_CSV")
+              LT=$((LM + LC)); BT=$((BM + BC))
+              [ "$LT" -gt 0 ] && LINE_PCT="$(awk "BEGIN {printf \"%.1f\", $LC * 100 / $LT}")%"
+              [ "$BT" -gt 0 ] && BRANCH_PCT="$(awk "BEGIN {printf \"%.1f\", $BC * 100 / $BT}")%"
+            fi
+
+            if [ "$FAILED" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
+              ICON=":x:"
+            else
+              ICON=":white_check_mark:"
+            fi
+
+            echo "| ${ICON} ${SUITE} | ${TOTAL} | ${PASSED} | ${FAILED} | ${ERRORS} | ${SKIPPED} | ${TIME}s | ${LINE_PCT} | ${BRANCH_PCT} |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          if [ "$GRAND_FAILED" -gt 0 ] || [ "$GRAND_ERRORS" -gt 0 ]; then
+            GRAND_ICON=":x:"
+          else
+            GRAND_ICON=":white_check_mark:"
+          fi
+
+          echo "| **${GRAND_ICON} Total** | **${GRAND_TOTAL}** | **${GRAND_PASSED}** | **${GRAND_FAILED}** | **${GRAND_ERRORS}** | **${GRAND_SKIPPED}** | | | |" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$GRAND_FAILED" -gt 0 ] || [ "$GRAND_ERRORS" -gt 0 ]; then
+            {
+              echo ""
+              echo "### Failed Tests"
+              echo ""
+              for SUITE in "Unit Tests" "Integration Tests" "System Tests"; do
+                REPORT_DIR="${SUITE}"
+                [ ! -d "$REPORT_DIR" ] && continue
+                for f in "$REPORT_DIR"/TEST-*.xml; do
+                  grep -l '<failure\|<error' "$f" > /dev/null 2>&1 || continue
+                  awk -v suite="$SUITE" '
+                    /<testcase / {
+                      match($0, /classname="([^"]*)"/, c)
+                      match($0, /name="([^"]*)"/, n)
+                      cls = c[1]; name = n[1]
+                    }
+                    /<failure / || /<error / {
+                      match($0, /message="([^"]*)"/, m)
+                      msg = m[1]
+                      gsub(/\|/, "\\|", msg)
+                      if (length(msg) > 120) msg = substr(msg, 1, 120) "..."
+                      printf "- :x: [%s] **%s** `%s`\n  > %s\n", suite, cls, name, msg
+                    }
+                  ' "$f"
+                done
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+
+  # ──────────────────────────────────────────────────────────────
+  # Stage 2 (parallel): Docker build + Ephemeral tests
+  # ──────────────────────────────────────────────────────────────
+  docker-build-test:
+    needs: compile
+    uses: ./.github/workflows/docker-build-test.yaml
+    with:
+      service-name: authz-service
+      version: ${{ needs.compile.outputs.version }}
+      push-to-ecr: ${{ github.event_name == 'push' }}
+      aws-account-id: "529219089249"
+      aws-role-name: github-actions-staging-role
+      # TODO set to true once we have arm64 runners and want to start building multi-arch images, false for now to save time in CI
+      multi-arch: false
+    secrets: inherit
+    permissions:
+      id-token: write
+      contents: read
+
+
+  # ──────────────────────────────────────────────────────────────
+  # Stage 3: Deploy to Staging — only on main branch
+  # ──────────────────────────────────────────────────────────────
+  deploy-staging:
+    if: github.event_name == 'push'
+    needs: [compile, unit-tests, integration-tests, system-tests, docker-build-test, checkstyle, terragrunt-staging]
+    uses: ./.github/workflows/deploy.yaml
+    with:
+      service-name: authz-service
+      version: ${{ needs.compile.outputs.version }}
+      environment: staging
+      aws-account-id: "529219089249"
+      aws-role-name: github-actions-staging-role
+      eks-cluster-name: staging
+    secrets: inherit
+    permissions:
+      id-token: write
+      contents: read
+

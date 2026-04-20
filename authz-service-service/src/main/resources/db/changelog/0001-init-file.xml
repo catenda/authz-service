@@ -1,0 +1,17 @@
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.8.xsd"
+>
+
+
+    <changeSet id="001" author="tomasz.krzyzak (generated)">
+        <createTable tableName="main_entities">
+            <column name="id" type="uuid">
+                <constraints primaryKey="true" primaryKeyName="pk_main_entities"/>
+            </column>
+            <column name="name" type="character varying" />
+            <column name="greeting" type="character varying" />
+        </createTable>
+    </changeSet>
+</databaseChangeLog>

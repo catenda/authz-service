@@ -1,0 +1,129 @@
+name: Docker Build & Test
+
+on:
+  workflow_call:
+    inputs:
+      service-name:
+        description: 'Service name'
+        required: true
+        type: string
+      version:
+        description: 'Image tag version string'
+        required: true
+        type: string
+      push-to-ecr:
+        description: 'Whether to push images to ECR'
+        required: true
+        type: boolean
+      multi-arch:
+        description: 'Build for both amd64 and arm64 (true) or amd64 only (false)'
+        required: true
+        type: boolean
+      aws-region:
+        description: 'AWS region for ECR'
+        required: false
+        type: string
+        default: 'eu-west-1'
+      aws-account-id:
+        description: 'AWS account ID for ECR'
+        required: true
+        type: string
+      aws-role-name:
+        description: 'AWS role name to assume for ECR access'
+        required: true
+        type: string
+
+jobs:
+  build-and-test-docker-image:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.multi-arch && '["linux_amd64","linux_arm64"]' || '["linux_amd64"]') }}
+    runs-on: ${{ matrix.arch == 'linux_amd64' && 'catenda-runner-amd64' || 'catenda-runner-arm64' }}
+
+    env:
+      ECR_REGISTRY: ${{ inputs.aws-account-id }}.dkr.ecr.${{ inputs.aws-region }}.amazonaws.com
+
+    services:
+      postgres:
+        image: postgres:13
+        env:
+          POSTGRES_USER: ${{ inputs.service-name }}
+          POSTGRES_PASSWORD: ${{ inputs.service-name }}
+          POSTGRES_DB: ${{ inputs.service-name }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download compiled artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: compiled-target
+          path: ${{ inputs.service-name }}-service/target
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: arn:aws:iam::${{ inputs.aws-account-id }}:role/${{ inputs.aws-role-name }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: GitHub-Action-${{ github.run_id }}-${{ github.repository_owner }}
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Use remote BuildKitd on EKS
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver: remote
+          endpoint: tcp://buildkitd-${{ matrix.arch == 'linux_amd64' && 'amd64' || 'arm64' }}.github-runner.svc.cluster.local:1234
+          use: true
+          install: true
+
+      - name: Build Docker image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ inputs.service-name }}-service
+          file: ./${{ inputs.service-name }}-service/Dockerfile
+          platforms: ${{ matrix.arch == 'linux_amd64' && 'linux/amd64' || 'linux/arm64' }}
+          push: false
+          load: true
+          tags: ${{ env.ECR_REGISTRY }}/${{ inputs.service-name }}:${{ inputs.version }}_${{ matrix.arch }}
+
+      - name: Start the app using docker image
+        run: |
+          docker run -d --network ${{ job.container.network }} --name spring-app -e CLOUD_ENVIRONMENT=ci -e JVM_OPTS="-Dspring.profiles.active=ci" -p 9090:9090  ${{ env.ECR_REGISTRY }}/${{ inputs.service-name }}:${{ inputs.version }}_${{ matrix.arch }}
+
+      - name: Check if application is running
+        run: |
+          for i in {1..30}; do
+            if ! docker inspect spring-app --format '{{.State.Running}}' | grep true; then
+              echo "Container is not running!"
+              docker logs spring-app
+              exit 1
+            fi
+            if curl --fail http://localhost:9090/actuator/health; then
+              echo "Application is up!"
+              exit 0
+            fi
+            echo "Waiting for application... ($i/30)"
+            sleep 2
+          done
+          echo "Timeout: Application did not start within 60 seconds"
+          exit 1
+
+      - name: Stop and remove container
+        if: always()
+        run: |
+          docker stop spring-app || true
+          docker rm spring-app || true
+
+      - name: Push to ECR
+        if: inputs.push-to-ecr
+        run: |
+          docker push ${{ env.ECR_REGISTRY }}/${{ inputs.service-name }}:${{ inputs.version }}_${{ matrix.arch }}

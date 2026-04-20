@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>no.catenda.authz</groupId>
+    <artifactId>authz-service</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <relativePath>../pom.xml</relativePath>
+  </parent>
+
+  <artifactId>authz-service-e2e</artifactId>
+  <name>authz-service - E2E Tests</name>
+  <description>End-to-End Tests suite - Work in Progress</description>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <!--
+        integration - database - simple ORM tool for e2e tests
+        full docs: https://jdbi.org/releases/3.51.0/
+        -->
+        <groupId>org.jdbi</groupId>
+        <artifactId>jdbi3-bom</artifactId>
+        <type>pom</type>
+        <version>${jdbi.version}</version>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+      <version>${lombok.version}</version>
+      <scope>provided</scope>
+    </dependency>
+
+    <dependency>
+      <!--
+      TODO - to discuss: how we can share REST API models between service and e2e without creating a dependency from service to e2e?
+      Currently I don't see other way around than to import service jar into e2e but that shouldn't happen.
+      Maybe we could go back to the idea of API module that could contain only API models and interfaces and then both service and e2e could depend on it?
+      -->
+      <groupId>${project.parent.groupId}</groupId>
+      <artifactId>authz-service-service</artifactId>
+      <version>${project.parent.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <!-- tests - import service system-test utilities that can be resused across multiple e2e test modules -->
+      <groupId>${project.parent.groupId}</groupId>
+      <artifactId>authz-service-service</artifactId>
+      <version>${project.parent.version}</version>
+      <type>test-jar</type>
+      <classifier>tests</classifier>
+      <scope>test</scope>
+    </dependency>
+
+    <dependency>
+      <!-- tests - core JUnit testing framework lib -->
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter-engine</artifactId>
+    </dependency>
+    <dependency>
+      <!-- tests - beautifull assertions -->
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+    </dependency>
+    <dependency>
+      <!-- tests - http client that lives without spring-context with good assertions for HTTP responses -->
+      <groupId>io.rest-assured</groupId>
+      <artifactId>rest-assured</artifactId>
+      <version>${rest-assured.version}</version>
+    </dependency>
+
+    <dependency>
+      <!-- tests - persistence - utility for SQL invocation -->
+      <groupId>org.jdbi</groupId>
+      <artifactId>jdbi3-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <!-- tests - persistence - utility for SQL invocation -->
+      <groupId>org.jdbi</groupId>
+      <artifactId>jdbi3-sqlobject</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <!-- tests - persistence - database driver -->
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-core</artifactId>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>${maven-compiler-plugin.version}</version>
+        <configuration>
+          <annotationProcessorPaths>
+            <path>
+              <groupId>org.projectlombok</groupId>
+              <artifactId>lombok</artifactId>
+              <version>${lombok.version}</version>
+            </path>
+          </annotationProcessorPaths>
+          <source>${java.version}</source>
+          <target>${java.version}</target>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+
+</project>

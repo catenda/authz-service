@@ -1,0 +1,24 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+- ../../base
+
+images:
+  - name: 529219089249.dkr.ecr.eu-west-1.amazonaws.com/authz-service:placeholder
+    newTag: "@VERSION@"
+
+configMapGenerator:
+- name: authz-service-envs
+  env: config-envs.properties
+  behavior: merge
+
+patches:
+  - patch: |-
+      - op: replace
+        path: /metadata/annotations/eks.amazonaws.com~1role-arn
+        value: arn:aws:iam::529219089249:role/authz-service-role_staging
+    target:
+      kind: ServiceAccount
+      name: authz-service

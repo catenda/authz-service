@@ -1,0 +1,75 @@
+server:
+  port: 8080
+  servlet:
+    context-path: /
+  tomcat:
+    threads:
+      max: 10
+    accept-count: 20
+    mbeanregistry:
+      enabled: true
+    max-connections: 40
+  compression:
+    enabled: true
+
+spring:
+  application:
+    name: authz-service
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+        # In 'KUBERNETES' profile we will use issuer-uri (OIDC/.well-known)
+        # In 'dev-boot' and 'dev-docker' profile we will use public-key-location (PEM file)
+        # These properties will be overridden in profile-specific files.
+  datasource:
+    url: <invalid_url>
+    username: <invalid_username>
+    password: <invalid_password>
+    hikari:
+      idle-timeout: 20000     # ms in Hikari; ?? in spring
+      max-lifetime: 60000     # ms in Hikari; ?? in spring
+
+      maximum-pool-size: 12
+      minimum-idle: 0
+
+      keepalive-time: 0   # ms in Hikari; ?? in spring
+      connection-timeout: 2000 # ms in Hikari; ?? in spring
+  liquibase:
+    default-schema: public
+    change-log: classpath:/db/db.changelog-master.xml
+  jpa:
+    database-platform: org.hibernate.dialect.PostgreSQLDialect
+  servlet:
+    multipart:
+      location: /tmp
+      max-file-size: 10MB
+      max-request-size: 10MB
+
+
+management:
+  server:
+    port: 9090
+  endpoints:
+    web:
+      exposure:
+        include: '*'
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  health:
+    readinessstate:
+      enabled: true
+    livenessstate:
+      enabled: true
+
+infrastructure:
+  rest:
+    greeting-service:
+      enabled: true
+      base-url: <invalid-infrastructure-rest-greeting-service-base-url>

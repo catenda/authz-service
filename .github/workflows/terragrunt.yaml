@@ -1,0 +1,203 @@
+
+name: Terragrunt
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: 'plan or apply'
+        required: true
+        type: string
+    secrets:
+      GIT_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+env:
+  TG_VERSION: 0.78.0
+  TF_VERSION: 1.12.2
+  STAGING_DIR: infra/environments/staging/eu-west-1
+
+jobs:
+
+  # ──────────────────────────────────────────────────────────────
+  # Detect if any infrastructure files changed
+  # ──────────────────────────────────────────────────────────────
+  detect-changes:
+    runs-on: catenda-runner-amd64
+    outputs:
+      has-changes: ${{ steps.changes.outputs.has-changes }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for infra changes
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+
+          # After a force-push the previous HEAD may no longer exist
+          if ! git cat-file -e "$BASE" 2>/dev/null; then
+            echo "has-changes=true" >> "$GITHUB_OUTPUT"
+            echo "Base commit $BASE not found (force-push?), assuming infra changes"
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only "$BASE" HEAD -- 'infra/')
+          if [ -n "$CHANGED" ]; then
+            echo "has-changes=true" >> "$GITHUB_OUTPUT"
+            echo "Changed infra files:"
+            echo "$CHANGED"
+          else
+            echo "has-changes=false" >> "$GITHUB_OUTPUT"
+            echo "No infra changes detected"
+          fi
+
+  # ──────────────────────────────────────────────────────────────
+  # Terragrunt Plan
+  # ──────────────────────────────────────────────────────────────
+  terragrunt-plan:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has-changes == 'true'
+    runs-on: catenda-runner-amd64
+    name: Plan (staging)
+
+    env:
+      GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: Moulick/configure-multiple-aws-roles@v4
+        with:
+          role-to-assume: ${{ vars.DEV_TERRAGRUNT_ROLE_ARN }}
+          role-session-name: GitHubActions-${{ github.event.repository.name }}-${{ github.run_id }}
+          aws-region: eu-west-1
+          profile: dev
+          only-profile: true
+          whoami: true
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Setup Terragrunt
+        uses: autero1/action-terragrunt@v3
+        with:
+          terragrunt-version: ${{ env.TG_VERSION }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git for private modules
+        run: git config --global url."https://x-access-token:${GIT_TOKEN}@github.com/".insteadOf "https://github.com/"
+
+      - name: Terragrunt validate
+        run: |
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          terragrunt validate --non-interactive --all --working-dir ${{ env.STAGING_DIR }}
+
+      - name: Terragrunt plan
+        id: plan
+        continue-on-error: true
+        run: |
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          terragrunt plan --non-interactive --all --working-dir ${{ env.STAGING_DIR }} -no-color 2>&1 | tee /tmp/plan.txt
+
+      - name: Clean and truncate plan output
+        if: always() && steps.plan.outcome != 'skipped'
+        id: plan_output
+        run: |
+          # Strip ANSI escape codes
+          sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' /tmp/plan.txt > /tmp/plan_clean.txt
+          # Strip terragrunt log prefixes
+          sed -i 's/^[0-9:.]* \(STDOUT\|INFO\|WARN\|ERROR\) *\(terraform: \)\?//' /tmp/plan_clean.txt
+
+          PLAN=$(cat /tmp/plan_clean.txt)
+          if [ ${#PLAN} -gt 60000 ]; then
+            PLAN="${PLAN:0:60000}
+
+          ... (truncated)"
+          fi
+          EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          echo "plan<<$EOF" >> "$GITHUB_OUTPUT"
+          echo "$PLAN" >> "$GITHUB_OUTPUT"
+          echo "$EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Post plan to PR
+        if: always() && github.event_name == 'pull_request' && steps.plan.outcome != 'skipped'
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: terragrunt-plan-staging
+          message: |
+            ### ${{ steps.plan.outcome == 'success' && '✅' || '❌' }} Terragrunt Plan: staging
+            <details><summary>Show output</summary>
+
+            ```
+            ${{ steps.plan_output.outputs.plan }}
+            ```
+            </details>
+
+      - name: Fail if plan failed
+        if: always() && steps.plan.outcome == 'failure'
+        run: exit 1
+
+  # ──────────────────────────────────────────────────────────────
+  # Terragrunt Apply — only on main branch (mode == 'apply')
+  # ──────────────────────────────────────────────────────────────
+  terragrunt-apply:
+    needs: [detect-changes, terragrunt-plan]
+    if: inputs.mode == 'apply' && needs.detect-changes.outputs.has-changes == 'true'
+    runs-on: catenda-runner-amd64
+    name: Apply (staging)
+
+    env:
+      GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: Moulick/configure-multiple-aws-roles@v4
+        with:
+          role-to-assume: ${{ vars.DEV_TERRAGRUNT_ROLE_ARN }}
+          role-session-name: GitHubActions-${{ github.event.repository.name }}-${{ github.run_id }}
+          aws-region: eu-west-1
+          profile: dev
+          only-profile: true
+          whoami: true
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Setup Terragrunt
+        uses: autero1/action-terragrunt@v3
+        with:
+          terragrunt-version: ${{ env.TG_VERSION }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git for private modules
+        run: git config --global url."https://x-access-token:${GIT_TOKEN}@github.com/".insteadOf "https://github.com/"
+
+      - name: Terragrunt apply
+        run: |
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          terragrunt apply -auto-approve --non-interactive --all --working-dir ${{ env.STAGING_DIR }} -no-color
+

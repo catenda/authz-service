@@ -1,0 +1,20 @@
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          public-key-location: classpath:/keys/local-public.pem
+  datasource:
+    url: jdbc:postgresql://localhost:5433/authz-service
+    username: authz-service
+    password: authz-service
+  jpa:
+    properties:
+      hibernate:
+        temp:
+          use_jdbc_metadata_defaults: false
+
+infrastructure:
+  rest:
+    greeting-service:
+      base-url: http://localhost:8053

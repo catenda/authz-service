@@ -1,0 +1,52 @@
+version: "3"
+services:
+  #database
+  postgres:
+    container_name: postgres
+    image: "postgres:10"
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./.docker-data/postgresql/data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=authz-service
+      - POSTGRES_USER=authz-service
+      - POSTGRES_DB=authz-service
+  #database admin tool
+  pgadmin:
+    container_name: pgadmin
+    image: dpage/pgadmin4
+    ports:
+      - 8432:80
+    volumes:
+      - ./.docker-data/pgadmin:/var/lib/pgadmin
+    environment:
+      - PGADMIN_DEFAULT_EMAIL=admin@admin.pl
+      - PGADMIN_DEFAULT_PASSWORD=admin
+    links:
+      - postgres
+  #contract testing server
+  judge-d:
+    container_name: judge-d
+    image: hltech/judge-d
+    ports:
+      - "8090:8080"
+    environment:
+      - PORT=8080
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/authz-service
+      - SPRING_DATASOURCE_USERNAME=authz-service
+      - SPRING_DATASOURCE_PASSWORD=authz-service
+    depends_on:
+      - postgres
+  #external api mock
+  api-mock-greeting-service:
+    image: "wiremock/wiremock:latest"
+    container_name: my_wiremock
+    ports:
+      - "8053:8080"
+    volumes:
+      #      - ./extensions:/var/wiremock/extensions
+      #      - ./__files:/home/wiremock/__files
+      # by default load mappings from service tests
+      - ./local_execution/wiremock_external_api_stubs:/home/wiremock/mappings
+    entrypoint: [ "/docker-entrypoint.sh", "--global-response-templating", "--disable-gzip", "--verbose" ]

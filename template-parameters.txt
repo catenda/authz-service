@@ -1,0 +1,5 @@
+groupId: no.catenda.authz
+name: authz-service
+artifactName: Authorization service
+artifactVersion: 0.0.1-SNAPSHOT
+java-package: no.catenda.authz

@@ -1,0 +1,188 @@
+name: 'Maven Run Tests'
+description: 'Run Maven tests with JUnit 5 tag filtering on pre-compiled classes'
+
+inputs:
+  groups:
+    description: 'JUnit 5 tag expression for -Dgroups (e.g., "system")'
+    required: false
+    default: ''
+  excluded-groups:
+    description: 'JUnit 5 tag expression for -DexcludedGroups'
+    required: false
+    default: ''
+  report-name:
+    description: 'Name for the test report artifact and GitHub check'
+    required: true
+  service-name:
+    description: 'Service module name (e.g., templates-test)'
+    required: true
+  jacoco-mode:
+    description: 'JaCoCo mode: "check" (report + enforce thresholds), "report" (report only), "off" (no coverage)'
+    required: false
+    default: 'off'
+
+runs:
+  using: "composite"
+  steps:
+    - name: Download compiled artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: compiled-target
+        path: ${{ inputs.service-name }}-service/target
+
+    - name: Run tests
+      shell: bash
+      run: |
+        ARGS=()
+        if [ -n "${{ inputs.groups }}" ]; then
+          ARGS+=("-Dgroups=${{ inputs.groups }}")
+        fi
+        if [ -n "${{ inputs.excluded-groups }}" ]; then
+          ARGS+=("-DexcludedGroups=${{ inputs.excluded-groups }}")
+        fi
+
+        JACOCO_GOALS=""
+        if [ "${{ inputs.jacoco-mode }}" = "check" ]; then
+          JACOCO_GOALS="jacoco:prepare-agent surefire:test jacoco:report jacoco:check"
+        elif [ "${{ inputs.jacoco-mode }}" = "report" ]; then
+          JACOCO_GOALS="jacoco:prepare-agent surefire:test jacoco:report"
+        else
+          JACOCO_GOALS="surefire:test"
+        fi
+
+        ./mvnw ${JACOCO_GOALS} -pl ${{ inputs.service-name }}-service "${ARGS[@]}" --batch-mode
+
+    - name: Upload surefire reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.report-name }}
+        path: ${{ inputs.service-name }}-service/target/surefire-reports/
+
+    - name: Upload JaCoCo coverage report
+      if: always() && inputs.jacoco-mode != 'off'
+      uses: actions/upload-artifact@v4
+      with:
+        name: jacoco-report-${{ inputs.report-name }}
+        path: ${{ inputs.service-name }}-service/target/site/jacoco/
+
+    - name: JaCoCo PR Coverage Comment
+      if: always() && inputs.jacoco-mode != 'off' && github.event_name == 'pull_request'
+      uses: madrapps/jacoco-report@v1.7.1
+      with:
+        paths: ${{ inputs.service-name }}-service/target/site/jacoco/jacoco.xml
+        token: ${{ github.token }}
+        title: "Coverage — ${{ inputs.report-name }}"
+        update-comment: true
+        min-coverage-overall: 0
+        min-coverage-changed-files: 0
+
+    - name: Publish Test Report
+      if: success() || failure()
+      uses: scacap/action-surefire-report@v1
+      with:
+        report_paths: ${{ inputs.service-name }}-service/target/surefire-reports/TEST-*.xml
+        check_name: ${{ inputs.report-name }}
+
+    - name: Write Test Summary
+      if: always()
+      shell: bash
+      run: |
+        REPORT_DIR="${{ inputs.service-name }}-service/target/surefire-reports"
+
+        if [ ! -d "$REPORT_DIR" ] || [ -z "$(ls "$REPORT_DIR"/TEST-*.xml 2>/dev/null)" ]; then
+          echo "::warning::No surefire reports found"
+          exit 0
+        fi
+
+        TOTAL=0; PASSED=0; FAILED=0; ERRORS=0; SKIPPED=0; TIME=0
+        for f in "$REPORT_DIR"/TEST-*.xml; do
+          T=$(grep -oP 'tests="\K[0-9]+' "$f" | head -1)
+          F=$(grep -oP 'failures="\K[0-9]+' "$f" | head -1)
+          E=$(grep -oP 'errors="\K[0-9]+' "$f" | head -1)
+          S=$(grep -oP 'skipped="\K[0-9]+' "$f" | head -1)
+          TM=$(grep -oP 'time="\K[0-9.]+' "$f" | head -1)
+          TOTAL=$((TOTAL + ${T:-0}))
+          FAILED=$((FAILED + ${F:-0}))
+          ERRORS=$((ERRORS + ${E:-0}))
+          SKIPPED=$((SKIPPED + ${S:-0}))
+          TIME=$(awk "BEGIN {printf \"%.3f\", $TIME + ${TM:-0}}")
+        done
+        PASSED=$((TOTAL - FAILED - ERRORS - SKIPPED))
+
+        if [ "$FAILED" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
+          STATUS=":x:"
+        elif [ "$SKIPPED" -gt 0 ]; then
+          STATUS=":warning:"
+        else
+          STATUS=":white_check_mark:"
+        fi
+
+        {
+          echo "## $STATUS ${{ inputs.report-name }}"
+          echo ""
+          echo "| Metric | Count |"
+          echo "|--------|-------|"
+          echo "| Total  | $TOTAL |"
+          echo "| Passed | $PASSED |"
+          echo "| Failed | $FAILED |"
+          echo "| Errors | $ERRORS |"
+          echo "| Skipped | $SKIPPED |"
+          echo "| Duration | ${TIME}s |"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$FAILED" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
+          {
+            echo ""
+            echo "### Failed Tests"
+            echo ""
+            for f in "$REPORT_DIR"/TEST-*.xml; do
+              grep -l '<failure\|<error' "$f" > /dev/null 2>&1 || continue
+              awk '
+                /<testcase / {
+                  match($0, /classname="([^"]*)"/, c)
+                  match($0, /name="([^"]*)"/, n)
+                  cls = c[1]; name = n[1]
+                }
+                /<failure / || /<error / {
+                  match($0, /message="([^"]*)"/, m)
+                  msg = m[1]
+                  gsub(/\|/, "\\|", msg)
+                  if (length(msg) > 120) msg = substr(msg, 1, 120) "..."
+                  printf "- :x: **%s** `%s`\n  > %s\n", cls, name, msg
+                }
+              ' "$f"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        JACOCO_CSV="${{ inputs.service-name }}-service/target/site/jacoco/jacoco.csv"
+        if [ "${{ inputs.jacoco-mode }}" != "off" ] && [ -f "$JACOCO_CSV" ]; then
+          LINE_MISSED=$(awk -F',' 'NR>1 {s+=$8} END {print s+0}' "$JACOCO_CSV")
+          LINE_COVERED=$(awk -F',' 'NR>1 {s+=$9} END {print s+0}' "$JACOCO_CSV")
+          BRANCH_MISSED=$(awk -F',' 'NR>1 {s+=$6} END {print s+0}' "$JACOCO_CSV")
+          BRANCH_COVERED=$(awk -F',' 'NR>1 {s+=$7} END {print s+0}' "$JACOCO_CSV")
+
+          LINE_TOTAL=$((LINE_MISSED + LINE_COVERED))
+          BRANCH_TOTAL=$((BRANCH_MISSED + BRANCH_COVERED))
+
+          if [ "$LINE_TOTAL" -gt 0 ]; then
+            LINE_PCT=$(awk "BEGIN {printf \"%.1f\", $LINE_COVERED * 100 / $LINE_TOTAL}")
+          else
+            LINE_PCT="N/A"
+          fi
+          if [ "$BRANCH_TOTAL" -gt 0 ]; then
+            BRANCH_PCT=$(awk "BEGIN {printf \"%.1f\", $BRANCH_COVERED * 100 / $BRANCH_TOTAL}")
+          else
+            BRANCH_PCT="N/A"
+          fi
+
+          {
+            echo ""
+            echo "### Coverage"
+            echo "| Metric | Coverage |"
+            echo "|--------|----------|"
+            echo "| Line   | ${LINE_PCT}% |"
+            echo "| Branch | ${BRANCH_PCT}% |"
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi

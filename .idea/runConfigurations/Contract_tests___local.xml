@@ -1,0 +1,20 @@
+<component name="ProjectRunConfigurationManager">
+<configuration default="false" name="Contract tests - local" type="JUnit" factoryName="JUnit">
+  <module name="authz-service-contract" />
+  <extension name="coverage">
+    <pattern>
+      <option name="PATTERN" value="no.catenda.authz.contract.*" />
+      <option name="ENABLED" value="true" />
+    </pattern>
+  </extension>
+  <option name="PACKAGE_NAME" value="no.catenda.authz.contract" />
+  <option name="MAIN_CLASS_NAME" value="" />
+  <option name="METHOD_NAME" value="" />
+  <option name="TEST_OBJECT" value="tags" />
+  <option name="VM_PARAMETERS" value="-ea -Dtest.contract.enabled=true -Djudge-d.base-url=http://localhost:8090" />
+  <tag value="contract" />
+  <method v="2">
+    <option name="Make" enabled="true" />
+  </method>
+</configuration>
+</component>

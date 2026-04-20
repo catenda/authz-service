@@ -1,0 +1,20 @@
+<component name="ProjectRunConfigurationManager">
+<configuration default="false" name="E2E tests - local" type="JUnit" factoryName="JUnit">
+  <module name="authz-service-e2e" />
+  <extension name="coverage">
+    <pattern>
+      <option name="PATTERN" value="no.catenda.authz.e2e.testsuite.*" />
+      <option name="ENABLED" value="true" />
+    </pattern>
+  </extension>
+  <option name="PACKAGE_NAME" value="no.catenda.authz.e2e.testsuite" />
+  <option name="MAIN_CLASS_NAME" value="no.catenda.authz.e2e.testsuite.MainApiE2ETest" />
+  <option name="METHOD_NAME" value="" />
+  <option name="TEST_OBJECT" value="tags" />
+  <option name="VM_PARAMETERS" value="-ea -Dtest.e2e.environment=local -Dtest.e2e.enabled=true" />
+  <tag value="e2e" />
+  <method v="2">
+    <option name="Make" enabled="true" />
+  </method>
+</configuration>
+</component>

@@ -1,0 +1,76 @@
+
+name: "Quality: Qodana"
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+concurrency:
+  group: qodana-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  checks: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  qodana:
+    name: "Qodana Scan"
+    runs-on: catenda-runner-amd64
+    timeout-minutes: 60
+
+    steps:
+      - name: Check token
+        id: token
+        run: |
+          if [ -n "${{ secrets.QODANA_TOKEN }}" ]; then
+            echo "available=true" >> $GITHUB_OUTPUT
+          else
+            echo "available=false" >> $GITHUB_OUTPUT
+            echo "::warning::QODANA_TOKEN is not configured. Skipping Qodana scan. See README for onboarding steps."
+          fi
+
+      - name: Checkout code
+        if: steps.token.outputs.available == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          fetch-depth: 0
+
+      - name: Pull Baseline
+        if: steps.token.outputs.available == 'true' && github.event_name == 'pull_request'
+        uses: dawidd6/action-download-artifact@v9
+        with:
+          name: qodana-baseline
+          check_artifacts: true
+          workflow: quality-qodana.yaml
+          workflow_conclusion: ""
+          if_no_artifact_found: warn
+
+      - name: Qodana Scan
+        if: steps.token.outputs.available == 'true'
+        uses: JetBrains/qodana-action@v2025.3
+        with:
+          args: >-
+            --config qodana.yaml
+            ${{ github.event_name == 'pull_request' && '--baseline qodana.sarif.json --fail-threshold 0' || '' }}
+          artifact-name: qodana-results
+          cache-dir: .cache/qodana
+          primary-cache-key: qodana-${{ runner.os }}-${{ hashFiles('qodana.yaml') }}
+          additional-cache-key: qodana-${{ runner.os }}
+          cache-default-branch-only: true
+        env:
+          QODANA_TOKEN: ${{ secrets.QODANA_TOKEN }}
+
+      - name: Upload Baseline
+        if: steps.token.outputs.available == 'true' && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qodana-baseline
+          path: ${{ runner.temp }}/qodana/results/qodana.sarif.json
+          overwrite: true
+

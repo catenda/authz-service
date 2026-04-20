@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/greeting/",
+    "queryParameters": {
+      "name": {
+        "matches": ".*"
+      }
+    }
+  },
+
+  "response": {
+    "status": 200,
+    "jsonBody": {
+      "greeting": "Hello, ! This is WireMock!"
+    },
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "transformers": [
+      "response-template"
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+- pairs:
+    app: authz-service
+  includeSelectors: true
+
+configMapGenerator:
+- name: authz-service-envs
+  env: config-envs.properties
+
+resources:
+- resource-deployments.yaml
+- resource-service.yaml
+- db-secret.yaml
+- serviceaccount.yaml

@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: authz-service
+spec:
+  template:
+    metadata:
+      annotations:
+        prometheus.io/path: /actuator/prometheus
+        prometheus.io/port: "9090"
+        prometheus.io/scrape: "true"
+      labels:
+        deploysphere_health: "true"
+    spec:
+      serviceAccountName: authz-service
+      imagePullSecrets:
+        - name: docker-registry-credentials
+      containers:
+        - name: authz-service
+          image: 529219089249.dkr.ecr.eu-west-1.amazonaws.com/authz-service:placeholder
+          imagePullPolicy: Always
+          ports:
+            - name: api
+              containerPort: 8080
+              protocol: TCP
+            - name: monitoring
+              containerPort: 9090
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: authz-service-envs
+          env:
+            - name: SERVICE_NAME
+              value: authz-service
+            - name: JVM_OPTS
+              value: "-XX:MinRAMPercentage=40 -XX:MaxRAMPercentage=40.0 -Dspring.profiles.active=KUBERNETES "
+          resources:
+            limits:
+              cpu: "4"
+              memory: 512Mi
+            requests:
+              cpu: 10m
+              memory: 512Mi
+          livenessProbe:
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            httpGet:
+              path: /actuator/health/liveness
+              port: 9090
+          readinessProbe:
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 3
+            httpGet:
+              path: /actuator/health/readiness
+              port: 9090
+          volumeMounts:
+            - name: authz-service-postgresql-secret
+              mountPath: "/mnt/authz-service-postgresql-secret"
+              readOnly: true
+      volumes:
+        - name: authz-service-postgresql-secret
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: authz-service-postgresql-secret
