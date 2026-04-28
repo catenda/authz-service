@@ -73,3 +73,16 @@ infrastructure:
     greeting-service:
       enabled: true
       base-url: <invalid-infrastructure-rest-greeting-service-base-url>
+
+bimsync:
+  datasource:
+    url: jdbc:mysql://<invalid-host>/bimsync
+    username: <invalid-username>
+    password: <invalid-password>
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 5000
+      idle-timeout: 60000
+      max-lifetime: 1800000

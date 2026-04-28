@@ -28,11 +28,17 @@ buildNumber.properties
 hs_err_pid*
 replay_pid*
 
+# Eclipse
+.project
+.classpath
+.factorypath
+.checkstyle
+.settings/
+
 # IntelliJ IDEA
 *.iml
 .idea/*
 */.idea/
-!.idea/checkstyle-idea.xml
 !.idea/codeStyles
 !.idea/externalDependencies.xml
 !.idea/inspectionProfiles

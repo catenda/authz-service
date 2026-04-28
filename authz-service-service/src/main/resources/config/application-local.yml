@@ -18,3 +18,9 @@ infrastructure:
   rest:
     greeting-service:
       base-url: http://localhost:8053
+
+bimsync:
+  datasource:
+    url: jdbc:mysql://localhost:3307/bimsync
+    username: bimsync
+    password: bimsync

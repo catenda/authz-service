@@ -17,26 +17,33 @@ import java.util.logging.Logger;
 import javax.sql.DataSource;
 import jakarta.annotation.Nullable;
 import jakarta.annotation.PostConstruct;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 
 /**
  * This spring-configuration is applied by {@link PersistenceConfig} parent-configuration class.
  * Due to that it doesn't require @Configuration annotation.
  */
 @Slf4j
-@RequiredArgsConstructor
 class AutoRotatingDataSourceConfig {
   public static final int FILEWATCHER_INITIAL_DELAY_SEC = 5;
   public static final int FILEWATCHER_POLL_INTERVALS_SEC = 5;
 
   private final DataSourceProperties configProps;
 
+  AutoRotatingDataSourceConfig(
+      @Qualifier("spring.datasource-org.springframework.boot.jdbc.autoconfigure.DataSourceProperties")
+      DataSourceProperties configProps) {
+    this.configProps = configProps;
+  }
+
   private DynamicDataSource ds;
 
   @Bean
+  @Primary
   DataSource dataSource() throws IOException {
     this.ds = new DynamicDataSource(buildDataSource());
 
